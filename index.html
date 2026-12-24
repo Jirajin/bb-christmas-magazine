@@ -141,7 +141,7 @@ body{font-family:"Inter",sans-serif;color:var(--ink);
 <canvas id="snow"></canvas>
 <div id="decors"></div>
 <div id="stage"><div id="bookWrap"><div id="bookShadow"></div><div id="book"></div></div></div>
-<button id="mute" aria-label="Toggle page sound">
+<button id="mute" aria-label="Toggle music and page sound">
   <svg viewBox="0 0 24 24"><path class="on" d="M4 9v6h4l5 4V5L8 9H4z"/><path class="on" d="M16 9c1.2 1.6 1.2 4.4 0 6"/><path class="off" d="M4 9v6h4l5 4V5L8 9H4z"/><path class="off" d="M16 9l6 6M22 9l-6 6"/></svg>
 </button>
 <script>
@@ -546,12 +546,100 @@ function animateLeaf(L,from,to,dur){
     })(t0);
   });
 }
+/* ---- sound: paper swish + an original soothing romantic piano song ----
+   Composed in code with WebAudio: soft piano-like tones, slow tender
+   arpeggios under a simple melody, warm reverb, seamless 8-bar loop.
+   No audio file, nothing external. Fades in on the first tap (browsers
+   block autoplay) and plays across page turns; the mute button
+   controls music and swish together. */
+let AC=null,muted=false,musicGain=null,musicBus=null,musicOn=false;
+const MUSIC_LEVEL=.9;
+function ensureAC(){
+  if(AC)return AC;
+  AC=new(window.AudioContext||window.webkitAudioContext)();
+  const comp=AC.createDynamicsCompressor();
+  comp.threshold.value=-24;comp.ratio.value=4;comp.connect(AC.destination);
+  musicGain=AC.createGain();musicGain.gain.value=0;musicGain.connect(comp);
+  const warm=AC.createBiquadFilter();warm.type="lowpass";warm.frequency.value=3200;warm.Q.value=.4;
+  warm.connect(musicGain);musicBus=warm;
+  /* gentle generated-impulse reverb for warmth */
+  const len=Math.floor(AC.sampleRate*2.8),imp=AC.createBuffer(2,len,AC.sampleRate);
+  for(let ch=0;ch<2;ch++){const d=imp.getChannelData(ch);
+    for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/len,2.6);}
+  const verb=AC.createConvolver();verb.buffer=imp;
+  const wet=AC.createGain();wet.gain.value=.32;
+  verb.connect(wet);wet.connect(musicGain);musicBus.verb=verb;
+  return AC;
+}
+function piano(midi,t,dur,vel,pan){
+  const f=440*Math.pow(2,(midi-69)/12);
+  const out=AC.createGain();out.gain.value=1;
+  let dest=musicBus;
+  if(pan&&AC.createStereoPanner){const p=AC.createStereoPanner();p.pan.value=pan;p.connect(musicBus);dest=p;}
+  out.connect(dest);out.connect(musicBus.verb);
+  [[1,1,1],[2,.34,.55],[3,.12,.3],[4,.05,.18]].forEach(h=>{
+    const o=AC.createOscillator();o.type="sine";o.frequency.value=f*h[0];
+    const g=AC.createGain(),peak=vel*h[1],dec=Math.max(.25,dur*h[2]);
+    g.gain.setValueAtTime(0,t);
+    g.gain.linearRampToValueAtTime(peak,t+.012);
+    g.gain.exponentialRampToValueAtTime(Math.max(.00008,peak*.18),t+dec*.45);
+    g.gain.exponentialRampToValueAtTime(.00005,t+dec);
+    o.connect(g);g.connect(out);o.start(t);o.stop(t+dec+.1);
+  });
+}
+/* original 8-bar song in C major, ~54 bpm: Cmaj7 Am7 Fmaj7 Gadd9 ... */
+const BEAT=60/54,BAR=BEAT*4;
+const SONG=[
+ {bass:48,fifth:55,arp:[60,64,67,71],mel:[[0,76,2],[2.5,74,1.5]]},
+ {bass:45,fifth:52,arp:[57,60,64,67],mel:[[0,72,2],[3,71,1]]},
+ {bass:53,fifth:48,arp:[57,60,64,65],mel:[[0,69,1.5],[2,72,2]]},
+ {bass:43,fifth:50,arp:[59,62,64,67],mel:[[0,74,2],[2.5,71,1.5]]},
+ {bass:48,fifth:55,arp:[60,64,67,71],mel:[[0,72,1.5],[2,76,2]]},
+ {bass:45,fifth:52,arp:[57,60,64,67],mel:[[0,76,1],[1.5,74,1],[3,72,1]]},
+ {bass:50,fifth:57,arp:[57,60,62,65],mel:[[0,74,2],[2.5,72,1.5]]},
+ {bass:43,fifth:50,arp:[59,62,64,67],mel:[[0,71,2],[3,67,1]]}
+];
+let barIdx=0,nextBar=0;
+function scheduleBar(bar,t){
+  piano(bar.bass,t,3.4,.05,-.12);
+  piano(bar.fifth,t+BEAT*2,2.6,.032,.12);
+  const pat=[0,1,2,3,2,1,2,3];
+  pat.forEach((n,i)=>piano(bar.arp[n],t+i*BEAT/2,2.1,i%2?.024:.032,(i%4-1.5)*.14));
+  bar.mel.forEach(m=>piano(m[1],t+m[0]*BEAT,m[2]*BEAT+1.4,.068,0));
+}
+function scheduler(){
+  if(!AC)return;
+  if(nextBar<AC.currentTime-.15)nextBar=AC.currentTime+.08; /* tab was hidden: skip ahead, never stack notes */
+  while(nextBar<AC.currentTime+1.4){
+    scheduleBar(SONG[barIdx],nextBar);
+    barIdx=(barIdx+1)%SONG.length;nextBar+=BAR;
+  }
+}
+function fadeMusic(to,secs){
+  if(!musicGain)return;
+  const t=AC.currentTime,g=musicGain.gain;
+  g.cancelScheduledValues(t);g.setValueAtTime(g.value,t);
+  g.linearRampToValueAtTime(to,t+secs);
+}
+function startMusic(){
+  try{
+    ensureAC();
+    if(AC.state==="suspended")AC.resume();
+    if(musicOn)return;
+    musicOn=true;nextBar=AC.currentTime+.15;
+    scheduler();setInterval(scheduler,300);
+    fadeMusic(muted?0:MUSIC_LEVEL,4); /* soft, slow fade-in */
+  }catch(e){}
+}
+addEventListener("pointerdown",e=>{
+  if(!(e.target.closest&&e.target.closest("#mute")))startMusic();
+},{passive:true});
+addEventListener("keydown",()=>startMusic());
 /* paper swish */
-let AC=null,muted=false;
 function swish(){
   if(muted)return;
   try{
-    AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+    ensureAC();
     if(AC.state==="suspended")AC.resume();
     const dur=.55,buf=AC.createBuffer(1,AC.sampleRate*dur,AC.sampleRate),d=buf.getChannelData(0);
     for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*(1-i/d.length);
@@ -567,7 +655,10 @@ function swish(){
   }catch(e){}
 }
 document.getElementById("mute").addEventListener("click",e=>{
-  e.stopPropagation();muted=!muted;e.currentTarget.classList.toggle("muted",muted);});
+  e.stopPropagation();muted=!muted;e.currentTarget.classList.toggle("muted",muted);
+  if(!muted&&!musicOn)startMusic();       /* unmuting also starts the song */
+  else fadeMusic(muted?0:MUSIC_LEVEL,.5); /* smooth mute / unmute */
+});
 
 async function doTurn(dir,fromAngle){
   let target=pos+dir;
